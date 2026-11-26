@@ -1,0 +1,53 @@
+services:
+  api:
+    build: .
+    image: legacybridge:latest
+    ports:
+      - "8000:8000"
+    environment:
+      LB_ENV: ${LB_ENV:-development}
+      LB_LOG_LEVEL: ${LB_LOG_LEVEL:-INFO}
+      LB_JWT_SECRET: ${LB_JWT_SECRET:-dev-only-secret-change-me-before-production-0123456789}
+      LB_TOKEN_TTL_SECONDS: ${LB_TOKEN_TTL_SECONDS:-3600}
+      LB_COBOL_TIMEOUT_SECONDS: ${LB_COBOL_TIMEOUT_SECONDS:-10}
+      LB_MAX_CONCURRENCY: ${LB_MAX_CONCURRENCY:-8}
+      LB_CORS_ORIGINS: ${LB_CORS_ORIGINS:-}
+      LB_CLIENTS: ${LB_CLIENTS:-}
+      LB_METRICS_TOKEN: ${LB_METRICS_TOKEN:-}
+    volumes:
+      - legacy-data:/var/lib/legacybridge
+      - legacy-logs:/var/log/legacybridge
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:latest
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - api
+
+  grafana:
+    profiles: ["monitoring"]
+    image: grafana/grafana:latest
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  legacy-data:
+  legacy-logs:

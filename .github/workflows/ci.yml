@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Instalar GnuCOBOL
+        run: sudo apt-get update && sudo apt-get install -y gnucobol
+      - name: Compilar rotinas COBOL
+        run: make cobol
+      - name: Instalar dependências Python
+        run: pip install -r requirements-dev.txt
+      - name: Testes com COBOL de referência
+        run: pytest
+      - name: Testes de contrato contra os binários GnuCOBOL reais
+        run: LB_TEST_REAL_COBOL=1 pytest
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build da imagem
+        run: docker build -t legacybridge:ci .
+      - name: Smoke test
+        run: |
+          docker run -d --name lb -p 8000:8000 legacybridge:ci
+          for i in $(seq 1 20); do curl -sf localhost:8000/ready && break || sleep 1; done
+          TOKEN=$(curl -sf -d 'username=demo-client&password=demo-secret' localhost:8000/auth/token | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
+          curl -sf -H "Authorization: Bearer $TOKEN" localhost:8000/api/v1/customers/1
+          curl -sf -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+               -d '{"principal":25000,"annual_rate_percent":12,"months":36}' localhost:8000/api/v1/loans/simulations

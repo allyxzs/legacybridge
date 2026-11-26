@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+logs/
+*.log
+.env
+# binários COBOL compilados
+cobol/bin/*
+!cobol/bin/.gitkeep
+# dados de runtime
+/data/
+*.lock

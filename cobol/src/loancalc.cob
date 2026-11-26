@@ -1,0 +1,121 @@
+*> ============================================================
+*> LOANCALC - Simulação de financiamento (Tabela Price)
+*>
+*>   taxa mensal  i = taxa anual (%) / 12 / 100
+*>   fator        F = (1 + i) ** meses
+*>   parcela        = principal * i * F / (F - 1)
+*>   (i = 0)        = principal / meses
+*>
+*> Contrato:
+*>   stdin  : 1 linha com REQ-LOANCALC.cpy
+*>   stdout : RESPHDR.cpy + 1 linha RES-LOANCALC.cpy
+*>
+*> Não acessa arquivos: é uma rotina de cálculo pura.
+*> ============================================================
+IDENTIFICATION DIVISION.
+PROGRAM-ID. LOANCALC.
+
+DATA DIVISION.
+WORKING-STORAGE SECTION.
+01  WS-INPUT-LINE               PIC X(80)  VALUE SPACES.
+01  WS-REQUEST-OK               PIC X      VALUE "N".
+    88 REQUEST-IS-VALID                    VALUE "Y".
+01  WS-OVERFLOW                 PIC X      VALUE "N".
+    88 CALC-OVERFLOWED                     VALUE "Y".
+01  WS-MONTHLY-RATE             PIC 9V9(12)        VALUE 0.
+01  WS-FACTOR                   PIC 9(15)V9(12)    VALUE 1.
+01  WS-STEP                     PIC 9(4)           VALUE 0.
+01  WS-INSTALLMENT              PIC 9(9)V99        VALUE 0.
+01  WS-TOTAL-PAID               PIC 9(11)V99       VALUE 0.
+01  WS-TOTAL-INTEREST           PIC S9(11)V99      VALUE 0.
+
+COPY REQ-LOANCALC.
+COPY RES-LOANCALC.
+COPY RESPHDR.
+
+PROCEDURE DIVISION.
+0000-MAIN.
+    PERFORM 1000-INITIALIZE
+    PERFORM 2000-READ-REQUEST
+    IF REQUEST-IS-VALID
+        PERFORM 3000-CALCULATE
+    END-IF
+    PERFORM 9000-RESPOND
+    STOP RUN.
+
+1000-INITIALIZE.
+    INITIALIZE RESPONSE-HEADER
+    INITIALIZE LOANCALC-RESULT.
+
+2000-READ-REQUEST.
+    ACCEPT WS-INPUT-LINE
+    MOVE WS-INPUT-LINE TO LOANCALC-REQUEST
+    EVALUATE TRUE
+        WHEN REQ-PRINCIPAL IS NOT NUMERIC
+          OR REQ-ANNUAL-RATE IS NOT NUMERIC
+          OR REQ-MONTHS IS NOT NUMERIC
+            MOVE "08" TO RESP-STATUS
+            MOVE "REQUEST FIELDS MUST BE NUMERIC" TO RESP-MESSAGE
+        WHEN REQ-PRINCIPAL <= 0
+            MOVE "08" TO RESP-STATUS
+            MOVE "PRINCIPAL MUST BE GREATER THAN ZERO"
+                TO RESP-MESSAGE
+        WHEN REQ-MONTHS < 1 OR REQ-MONTHS > 360
+            MOVE "08" TO RESP-STATUS
+            MOVE "MONTHS MUST BE BETWEEN 1 AND 360" TO RESP-MESSAGE
+        WHEN OTHER
+            SET REQUEST-IS-VALID TO TRUE
+    END-EVALUATE.
+
+3000-CALCULATE.
+    COMPUTE WS-MONTHLY-RATE ROUNDED = REQ-ANNUAL-RATE / 1200
+    IF WS-MONTHLY-RATE = 0
+        COMPUTE WS-INSTALLMENT ROUNDED = REQ-PRINCIPAL / REQ-MONTHS
+            ON SIZE ERROR
+                SET CALC-OVERFLOWED TO TRUE
+        END-COMPUTE
+    ELSE
+        MOVE 1 TO WS-FACTOR
+        PERFORM VARYING WS-STEP FROM 1 BY 1
+                UNTIL WS-STEP > REQ-MONTHS OR CALC-OVERFLOWED
+            COMPUTE WS-FACTOR ROUNDED = WS-FACTOR * (1 + WS-MONTHLY-RATE)
+                ON SIZE ERROR
+                    SET CALC-OVERFLOWED TO TRUE
+            END-COMPUTE
+        END-PERFORM
+        IF NOT CALC-OVERFLOWED
+            COMPUTE WS-INSTALLMENT ROUNDED =
+                REQ-PRINCIPAL * WS-MONTHLY-RATE * WS-FACTOR
+                / (WS-FACTOR - 1)
+                ON SIZE ERROR
+                    SET CALC-OVERFLOWED TO TRUE
+            END-COMPUTE
+        END-IF
+    END-IF
+    IF NOT CALC-OVERFLOWED
+        COMPUTE WS-TOTAL-PAID = WS-INSTALLMENT * REQ-MONTHS
+            ON SIZE ERROR
+                SET CALC-OVERFLOWED TO TRUE
+        END-COMPUTE
+    END-IF
+    IF CALC-OVERFLOWED
+        MOVE "08" TO RESP-STATUS
+        MOVE "CALCULATION OVERFLOW - REVIEW RATE AND TERM"
+            TO RESP-MESSAGE
+    ELSE
+        COMPUTE WS-TOTAL-INTEREST = WS-TOTAL-PAID - REQ-PRINCIPAL
+        MOVE WS-INSTALLMENT    TO RES-INSTALLMENT
+        MOVE WS-TOTAL-PAID     TO RES-TOTAL-PAID
+        MOVE WS-TOTAL-INTEREST TO RES-TOTAL-INTEREST
+        COMPUTE RES-MONTHLY-RATE ROUNDED = WS-MONTHLY-RATE
+        MOVE "00" TO RESP-STATUS
+        MOVE "OK" TO RESP-MESSAGE
+        MOVE 1 TO RESP-COUNT
+        MOVE 1 TO RESP-TOTAL
+    END-IF.
+
+9000-RESPOND.
+    DISPLAY RESPONSE-HEADER
+    IF RESP-STATUS = "00"
+        DISPLAY LOANCALC-RESULT
+    END-IF.
