@@ -24,8 +24,10 @@ Uma linha de largura fixa, definida por `cobol/copybooks/REQ-<PROGRAMA>.cpy`.
 | `12` | Conflito (ex.: documento duplicado) | 409 |
 | `99` | Erro técnico (também `RETURN-CODE ≠ 0`) | 502 |
 
-Qualquer saída fora do contrato (status desconhecido, número de linhas diferente de `count`, linha com
-caracteres inválidos) vira `CobolProtocolError` → **502** + registro em `errors.log`.
+Qualquer saída fora do contrato (status desconhecido, número de linhas diferente de `count`,
+`total < count`, linha com caracteres inválidos, saída acima do teto de captura de 1 MiB) vira
+`CobolProtocolError` → **502** + registro em `errors.log`. Fila de execuções cheia é `503`
+(`legacy_busy`, outcome `busy` nas métricas), distinta de rotina indisponível.
 
 ## Ambiente
 `LB_CUSTOMER_FILE` — caminho do arquivo de clientes (`ASSIGN TO DYNAMIC`).
@@ -43,6 +45,11 @@ processos. Leituras rodam em paralelo, limitadas por `LB_MAX_CONCURRENCY`.
    `tests/reference_cobol.py` para o teste de contrato.
 
 ## Tipos de campo suportados pelo conversor
-`PIC X(n)`, `9(n)`, `S9(n)V9(m)`, `SIGN IS LEADING|TRAILING SEPARATE`, sinal *overpunch*, grupos aninhados e
-`FILLER`. **Não suportado:** `COMP`/`COMP-3`, `OCCURS`, `REDEFINES`, figuras editadas — falham com erro claro.
-Para arquivos binários/EBCDIC, converta-os para texto na origem (ou estenda `copybook.py`).
+`PIC X(n)`, `9(n)`, `S9(n)V9(m)` (inclusive `PIC V99`), `SIGN IS LEADING|TRAILING SEPARATE` — também
+declarado no grupo e herdado pelos subordinados —, sinal *overpunch* no primeiro/último dígito,
+**`COMP-3`/`PACKED-DECIMAL`** (decimal empacotado: nibbles de dígito + sinal `C`/`F`/`D`),
+grupos aninhados, `FILLER` (inclusive grupo), `VALUE` em qualquer posição e registro `01` elementar.
+Registros com campo binário viajam pela API em base64 (`record_base64`/`record_encoding`).
+**Não suportado:** `COMP`/`BINARY` (ordem de bytes depende da plataforma), `OCCURS`, `REDEFINES`,
+figuras editadas — falham com erro claro. Para arquivos EBCDIC, converta-os para ASCII na origem
+(ou estenda `copybook.py`). O layout inteiro tem teto de 1 MB: copybook hostil é recusado na leitura.
