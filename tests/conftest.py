@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.config import load_settings  # noqa: E402
 
-PROGRAM_NAMES = ("custinq", "custlist", "custadd", "loancalc")
+PROGRAM_NAMES = ("custinq", "custlist", "custadd", "custdoc", "loancalc")
 USE_REAL_COBOL = os.environ.get("LB_TEST_REAL_COBOL") == "1"
 
 

@@ -1,4 +1,4 @@
-from app.observability.metrics import Counter, Histogram, OperationLog, Operation, Registry
+from app.observability.metrics import Counter, Histogram, Operation, OperationLog, Registry
 
 
 def test_counter_and_label_escaping():

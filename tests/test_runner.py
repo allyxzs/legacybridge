@@ -159,3 +159,81 @@ def test_telemetry_records_calls(runner, telemetry):
     assert telemetry.cobol_calls.value(program="custinq", outcome="ok") == 1
     assert telemetry.cobol_calls.value(program="custinq", outcome="business_error") == 1
     assert telemetry.operations.summary()["programs"]["custinq"]["calls"] == 2
+
+
+def test_custdoc_by_document(runner):
+    found = runner.call("custdoc", {"document": "11144477735"})
+    assert found.ok and found.records[0]["name"] == "Ana Beatriz Souza"
+    cnpj = runner.call("custdoc", {"document": "11222333000181"})
+    assert cnpj.ok and cnpj.records[0]["id"] == 4
+    assert runner.call("custdoc", {"document": "00000000000"}).status == "04"
+    assert runner.call("custdoc", {"document": "123"}).status == "08"
+
+
+def test_huge_cobol_output_is_capped(tmp_path, telemetry):
+    settings = load_settings(_fake_env(tmp_path))
+    _script(
+        settings.cobol_bin_dir / "custinq",
+        "import sys\nwhile True:\n    sys.stdout.write('x' * 65536)\n    sys.stdout.flush()",
+    )
+    with pytest.raises(CobolProtocolError, match="limite de captura"):
+        CobolRunner(settings, telemetry).call("custinq", {"cust_id": 1})
+
+
+def test_busy_outcome_is_distinct(tmp_path, telemetry):
+    settings = load_settings(
+        _fake_env(tmp_path, LB_MAX_CONCURRENCY="1", LB_QUEUE_TIMEOUT_SECONDS="0")
+    )
+    _script(settings.cobol_bin_dir / "custinq", "import time; time.sleep(2)")
+    runner = CobolRunner(settings, telemetry)
+    errors = []
+    worker = threading.Thread(
+        target=lambda: _swallow(errors, runner), daemon=True
+    )
+    worker.start()
+    threading.Event().wait(0.3)
+    with pytest.raises(Exception) as info:
+        runner.call("custinq", {"cust_id": 1})
+    assert type(info.value).__name__ == "CobolBusyError"
+    assert telemetry.cobol_calls.value(program="custinq", outcome="busy") == 1
+    worker.join(timeout=5)
+
+
+def _swallow(errors, runner):
+    try:
+        runner.call("custinq", {"cust_id": 1})
+    except Exception as exc:  # noqa: BLE001 - só registra para o teste
+        errors.append(exc)
+
+
+def test_total_smaller_than_count_is_protocol_error(tmp_path, telemetry):
+    settings = load_settings(_fake_env(tmp_path))
+    header = "00" + "OK".ljust(60) + "0001" + "000000"
+    _script(
+        settings.cobol_bin_dir / "custinq",
+        f"import sys; sys.stdout.write({header!r} + chr(10))",
+    )
+    with pytest.raises(CobolProtocolError, match="total"):
+        CobolRunner(settings, telemetry).call("custinq", {"cust_id": 1})
+
+
+def test_reference_custadd_does_not_corrupt_file_without_final_newline(tmp_path):
+    from pathlib import Path
+
+    from app.cobol.copybook import load_copybook
+    from tests.reference_cobol import custadd
+
+    root = Path(__file__).resolve().parents[1]
+    data = tmp_path / "customers.dat"
+    data.write_bytes((root / "cobol/data/customers.dat").read_bytes().rstrip(b"\n"))
+    req = load_copybook(root / "cobol/copybooks/REQ-CUSTADD.cpy", prefix="REQ-")
+    out = custadd(
+        req.encode(
+            {"name": "Novo Cliente", "document": "12345678901",
+             "email": "n@example.com", "balance": Decimal(0)}
+        ),
+        data,
+    )
+    assert out[0][:2] == b"00"
+    lines = [line for line in data.read_bytes().split(b"\n") if line]
+    assert len(lines) == 13 and all(len(line) == 101 for line in lines)

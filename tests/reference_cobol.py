@@ -94,7 +94,13 @@ def custadd(line: bytes, data_file: Path) -> list[bytes]:
     }
     encoded = CUSTOMER.encode(record)
     data_file.parent.mkdir(parents=True, exist_ok=True)
+    needs_newline = (
+        data_file.exists() and data_file.stat().st_size > 0
+        and not data_file.read_bytes().endswith(b"\n")
+    )
     with open(data_file, "ab") as fh:
+        if needs_newline:
+            fh.write(b"\n")
         fh.write(encoded.rstrip(b" ") + b"\n")
     return [_header("00", "CUSTOMER CREATED", 1, 1), encoded]
 
@@ -137,7 +143,24 @@ def loancalc(line: bytes, data_file: Path) -> list[bytes]:
     return [_header("00", "OK", 1, 1), detail]
 
 
-PROGRAMS = {"custinq": custinq, "custlist": custlist, "custadd": custadd, "loancalc": loancalc}
+def custdoc(line: bytes, data_file: Path) -> list[bytes]:
+    req = load_copybook(CPY / "REQ-CUSTDOC.cpy", prefix="REQ-").decode(line)
+    document = req["document"]
+    if len(document) not in (11, 14) or not document.isdigit():
+        return [_header("08", "DOCUMENT MUST BE 11 OR 14 DIGITS")]
+    for rec in _customer_lines(data_file):
+        if rec["document"] == document:
+            return [_header("00", "OK", 1, 1), CUSTOMER.encode(rec)]
+    return [_header("04", "CUSTOMER NOT FOUND")]
+
+
+PROGRAMS = {
+    "custinq": custinq,
+    "custlist": custlist,
+    "custadd": custadd,
+    "custdoc": custdoc,
+    "loancalc": loancalc,
+}
 
 
 def main(program: str) -> None:

@@ -1,6 +1,5 @@
 """Testes ponta a ponta da API (exigem fastapi + httpx; usam o COBOL de referência ou real)."""
 
-import pytest
 
 
 def test_health_and_ready(client):
@@ -120,7 +119,7 @@ def test_convert_roundtrip(client, auth_headers):
 
 def test_convert_invalid_copybook_is_422(client, auth_headers):
     resp = client.post("/api/v1/convert/decode", headers=auth_headers,
-                       json={"copybook": "01 R.\n 05 A PIC S9(5) COMP-3.", "record": "x"})
+                       json={"copybook": "01 R.\n 05 A PIC S9(5) COMP.", "record": "x"})
     assert resp.status_code == 422 and resp.json()["error"]["code"] == "invalid_copybook"
 
 
@@ -148,3 +147,116 @@ def test_openapi_documents_security_and_endpoints(client):
     assert any(v["type"] == "oauth2" for v in schemes.values())
     assert any(v["type"] == "apiKey" for v in schemes.values())
     assert client.get("/docs").status_code == 200
+
+
+def test_get_customer_by_document(client, auth_headers):
+    resp = client.get("/api/v1/customers/by-document/11144477735", headers=auth_headers)
+    assert resp.status_code == 200 and resp.json()["name"] == "Ana Beatriz Souza"
+    cnpj = client.get("/api/v1/customers/by-document/11222333000181", headers=auth_headers)
+    assert cnpj.status_code == 200 and cnpj.json()["id"] == 4
+    assert client.get("/api/v1/customers/by-document/00000000000", headers=auth_headers).status_code == 404
+    assert client.get("/api/v1/customers/by-document/123", headers=auth_headers).status_code == 422
+
+
+def test_convert_layout_inspection(client, auth_headers):
+    copybook = "01 REG.\n 05 REG-ID PIC 9(4).\n 05 REG-VALOR PIC S9(5)V99 COMP-3."
+    resp = client.post(
+        "/api/v1/convert/layout", headers=auth_headers,
+        json={"copybook": copybook, "strip_prefix": "REG-"},
+    )
+    body = resp.json()
+    assert resp.status_code == 200 and body["record_size"] == 8 and body["binary"] is True
+    valor = body["fields"][1]
+    assert valor == {
+        "name": "REG-VALOR", "key": "valor", "type": "numeric", "pic": "S9(5)V99",
+        "usage": "comp-3", "offset": 4, "length": 4, "scale": 2, "signed": True,
+    }
+
+
+def test_convert_comp3_via_base64(client, auth_headers):
+    copybook = "01 REG.\n 05 REG-ID PIC 9(4).\n 05 REG-VALOR PIC S9(5)V99 COMP-3."
+    enc = client.post(
+        "/api/v1/convert/encode", headers=auth_headers,
+        json={"copybook": copybook, "strip_prefix": "REG-",
+              "data": {"id": 42, "valor": -123.45}},
+    )
+    assert enc.status_code == 200
+    import base64
+
+    raw = base64.b64decode(enc.json()["record_base64"])
+    assert raw == b"0042" + bytes.fromhex("0012345d")
+    dec = client.post(
+        "/api/v1/convert/decode", headers=auth_headers,
+        json={"copybook": copybook, "strip_prefix": "REG-",
+              "record": enc.json()["record_base64"], "record_encoding": "base64"},
+    )
+    assert dec.json()["data"] == {"id": 42, "valor": -123.45}
+    bad = client.post(
+        "/api/v1/convert/decode", headers=auth_headers,
+        json={"copybook": copybook, "record": "!!!nao-e-base64!!!",
+              "record_encoding": "base64"},
+    )
+    assert bad.status_code == 422
+
+
+def test_convert_decode_batch_isolates_bad_records(client, auth_headers):
+    copybook = "01 REG.\n 05 REG-ID PIC 9(4).\n 05 REG-NOME PIC X(6)."
+    resp = client.post(
+        "/api/v1/convert/decode-batch", headers=auth_headers,
+        json={
+            "copybook": copybook, "strip_prefix": "REG-",
+            "records": ["0001ANA   ", "XXXXQUEBRA", "0002BIA   \n"],
+        },
+    )
+    body = resp.json()
+    assert body["total"] == 3 and body["succeeded"] == 2 and body["failed"] == 1
+    assert body["results"][0]["data"] == {"id": 1, "nome": "ANA"}
+    assert body["results"][1]["ok"] is False and body["results"][1]["error"]
+
+
+def test_create_customer_strips_name_and_enforces_pic_ceiling(client, auth_headers):
+    payload = {"name": "  Roberta Menezes  ", "document": "98765432100",
+               "email": " roberta@example.com ", "balance": 250.0}
+    created = client.post("/api/v1/customers", headers=auth_headers, json=payload)
+    assert created.status_code == 201
+    assert created.json()["name"] == "Roberta Menezes"
+    assert created.json()["email"] == "roberta@example.com"
+    too_big = client.post(
+        "/api/v1/customers", headers=auth_headers,
+        json={"name": "Rico Demais", "document": "98765432101",
+              "email": "rico@example.com", "balance": 1_000_000_000},
+    )
+    assert too_big.status_code == 422
+    assert {d["field"] for d in too_big.json()["error"]["details"]} == {"balance"}
+    loan = client.post(
+        "/api/v1/loans/simulations", headers=auth_headers,
+        json={"principal": 1_000_000_000, "annual_rate_percent": 12, "months": 36},
+    )
+    assert loan.status_code == 422
+
+
+def test_invented_http_method_does_not_create_metric_series(client):
+    client.request("FOO123", "/health")
+    metrics = client.get("/metrics").text
+    assert "FOO123" not in metrics
+    assert 'method="OTHER"' in metrics
+
+
+def test_production_openapi_does_not_advertise_demo_credentials(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from app.config import load_settings
+    from app.main import create_app
+    from tests.conftest import make_env
+
+    settings = load_settings(
+        make_env(
+            tmp_path,
+            LB_ENV="production",
+            LB_JWT_SECRET="x" * 40,
+            LB_CLIENTS='[{"client_id":"web","client_secret":"segredo","scopes":["customers:read"]}]',
+        )
+    )
+    with TestClient(create_app(settings)) as prod_client:
+        description = prod_client.get("/openapi.json").json()["info"]["description"]
+    assert "demo-client" not in description
