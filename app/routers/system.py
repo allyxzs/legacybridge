@@ -53,7 +53,8 @@ def metrics(request: Request) -> PlainTextResponse:
     Se `LB_METRICS_TOKEN` estiver definido, exige `Authorization: Bearer <token>`.
     """
     token = request.app.state.settings.metrics_token
-    if token and not hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {token}"):
+    provided = request.headers.get("authorization", "").encode("utf-8", errors="replace")
+    if token and not hmac.compare_digest(provided, f"Bearer {token}".encode()):
         raise APIError(401, "unauthorized", "Token de métricas inválido.", headers={"WWW-Authenticate": "Bearer"})
     body = request.app.state.telemetry.render_metrics()
     return PlainTextResponse(body, media_type="text/plain; version=0.0.4; charset=utf-8")
@@ -69,7 +70,7 @@ def operations(
     request: Request,
     limit: int = Query(50, ge=1, le=500),
     program: str | None = Query(None, description="Ex.: custinq, loancalc."),
-    outcome: str | None = Query(None, description="ok | business_error | failed | timeout | unavailable"),
+    outcome: str | None = Query(None, description="ok | business_error | failed | timeout | unavailable | busy"),
     _: Principal = Security(authenticate, scopes=["monitoring:read"]),
 ) -> OperationsResponse:
     """Buffer circular com programa, duração, status COBOL e `request_id` de cada execução."""

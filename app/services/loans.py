@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.cobol.runner import CobolRunner
 from app.schemas import LoanSimulation, LoanSimulationRequest
-from app.services.customers import raise_for_status
+from app.services.customers import first_record, raise_for_status
 
 
 class LoanService:
@@ -21,7 +21,7 @@ class LoanService:
             },
         )
         raise_for_status(result.status, result.message)
-        rec = result.records[0]
+        rec = first_record(result)
         return LoanSimulation(
             principal=data.principal,
             annual_rate_percent=data.annual_rate_percent,

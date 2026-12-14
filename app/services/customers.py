@@ -24,6 +24,15 @@ _MESSAGES = {
 }
 
 
+def first_record(result) -> dict[str, Any]:
+    """Primeiro registro de uma resposta ok; ausência é quebra de contrato."""
+    if not result.records:
+        raise APIError(
+            502, "legacy_error", "A rotina legada falhou. Informe o request_id ao suporte."
+        )
+    return result.records[0]
+
+
 def raise_for_status(status: str, message: str) -> None:
     """Converte um status de negócio do COBOL em erro HTTP."""
     if status == "00":
@@ -64,7 +73,13 @@ class CustomerService:
             raise APIError(404, "not_found", _MESSAGES["04"])
         result = self.runner.call("custinq", {"cust_id": customer_id})
         raise_for_status(result.status, result.message)
-        return to_customer(result.records[0])
+        return to_customer(first_record(result))
+
+    def get_by_document(self, document: str) -> Customer:
+        """Consulta pela chave natural (CPF/CNPJ) via rotina CUSTDOC."""
+        result = self.runner.call("custdoc", {"document": document})
+        raise_for_status(result.status, result.message)
+        return to_customer(first_record(result))
 
     def list(self, offset: int, limit: int, status: CustomerStatus | None) -> CustomerPage:
         code = STATUS_TO_COBOL[status] if status else ""
@@ -88,4 +103,4 @@ class CustomerService:
             },
         )
         raise_for_status(result.status, result.message)
-        return to_customer(result.records[0])
+        return to_customer(first_record(result))

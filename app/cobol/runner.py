@@ -18,6 +18,7 @@ from app.config import Settings
 from app.observability.context import get_request_id
 from app.observability.metrics import (
     OUTCOME_BUSINESS_ERROR,
+    OUTCOME_BUSY,
     OUTCOME_FAILED,
     OUTCOME_OK,
     OUTCOME_TIMEOUT,
@@ -35,6 +36,12 @@ logger = logging.getLogger("legacybridge.cobol")
 #: Status permitidos no cabeçalho (RESPHDR.cpy). Qualquer outro valor quebra o contrato.
 KNOWN_STATUS = {"00", "04", "08", "12", "99"}
 
+#: Tetos de captura da saída da rotina. Uma rotina defeituosa imprimindo sem
+#: parar não pode encher a memória da API: ao passar do teto, o processo é
+#: morto e a chamada falha como erro de protocolo.
+MAX_STDOUT_BYTES = 1_048_576
+MAX_STDERR_BYTES = 65_536
+
 
 class CobolError(Exception):
     """Falha técnica ao executar uma rotina COBOL."""
@@ -47,7 +54,7 @@ class CobolUnavailableError(CobolError):
 
 
 class CobolBusyError(CobolError):
-    outcome = OUTCOME_UNAVAILABLE
+    outcome = OUTCOME_BUSY
 
 
 class CobolTimeoutError(CobolError):
@@ -114,7 +121,7 @@ class CobolRunner:
         for name in PROGRAMS:
             path = self.binary_path(name)
             checks[f"binary:{name}"] = os.path.isfile(path) and os.access(path, os.X_OK)
-        for name, spec in PROGRAMS.items():
+        for name in PROGRAMS:
             try:
                 self.layouts_for(name)
                 checks[f"copybook:{name}"] = True
@@ -132,8 +139,12 @@ class CobolRunner:
                 yield
             return
         lock_path = self.settings.customer_file.parent / (self.settings.customer_file.name + ".lock")
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(lock_path, "a+b") as handle:
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = open(lock_path, "a+b")  # noqa: SIM115 - fechado pelo with abaixo
+        except OSError as exc:
+            raise CobolUnavailableError(f"não foi possível travar o arquivo de dados: {exc}") from exc
+        with handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             try:
                 yield
@@ -211,31 +222,78 @@ class CobolRunner:
         try:
             lock = self._write_lock() if spec.writes else contextlib.nullcontext()
             with lock:
-                try:
-                    proc = subprocess.run(  # noqa: S603 - caminho fixo, sem shell
-                        [str(self.binary_path(spec.name))],
-                        input=payload,
-                        capture_output=True,
-                        timeout=self.settings.cobol_timeout_seconds,
-                        env=self._env(),
-                        cwd=str(self.settings.base_dir),
-                        check=False,
-                    )
-                except subprocess.TimeoutExpired as exc:
-                    raise CobolTimeoutError(
-                        f"{spec.name} excedeu {self.settings.cobol_timeout_seconds}s"
-                    ) from exc
-                except (FileNotFoundError, PermissionError) as exc:
-                    raise CobolUnavailableError(f"executável {spec.name} indisponível: {exc}") from exc
+                returncode, stdout, stderr = self._run_capped(spec, payload)
         finally:
             self._slots.release()
 
-        stderr = proc.stderr.decode("utf-8", errors="replace")[:500]
-        if proc.returncode != 0:
+        if returncode != 0:
             # O COBOL ainda imprime um cabeçalho com status 99; registramos o detalhe técnico.
-            stdout_head = proc.stdout.decode("utf-8", errors="replace")[:200]
-            raise CobolExecutionError(spec.name, proc.returncode, stderr, stdout_head)
-        return self._parse_output(spec.name, proc.stdout, detail_layout)
+            stdout_head = stdout.decode("utf-8", errors="replace")[:200]
+            raise CobolExecutionError(
+                spec.name, returncode, stderr.decode("utf-8", errors="replace")[:500], stdout_head
+            )
+        return self._parse_output(spec.name, stdout, detail_layout)
+
+    def _run_capped(self, spec: ProgramSpec, payload: bytes) -> tuple[int, bytes, bytes]:
+        """Executa a rotina capturando stdout/stderr com teto de bytes."""
+        try:
+            proc = subprocess.Popen(  # caminho fixo do catálogo, sem shell
+                [str(self.binary_path(spec.name))],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=self._env(),
+                cwd=str(self.settings.base_dir),
+            )
+        except (FileNotFoundError, PermissionError) as exc:
+            raise CobolUnavailableError(f"executável {spec.name} indisponível: {exc}") from exc
+
+        captured: dict[str, bytes] = {}
+        overflow: list[str] = []
+
+        def drain(stream: Any, key: str, cap: int) -> None:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = stream.read1(65_536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > cap:
+                    overflow.append(key)
+                    proc.kill()
+                    break
+                chunks.append(chunk)
+            captured[key] = b"".join(chunks)
+
+        readers = [
+            threading.Thread(target=drain, args=(proc.stdout, "stdout", MAX_STDOUT_BYTES), daemon=True),
+            threading.Thread(target=drain, args=(proc.stderr, "stderr", MAX_STDERR_BYTES), daemon=True),
+        ]
+        for reader in readers:
+            reader.start()
+        try:
+            assert proc.stdin is not None
+            try:
+                proc.stdin.write(payload)
+                proc.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass  # a rotina morreu antes de ler; o erro aparece no retorno
+            proc.wait(timeout=self.settings.cobol_timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            proc.kill()
+            proc.wait()
+            raise CobolTimeoutError(
+                f"{spec.name} excedeu {self.settings.cobol_timeout_seconds}s"
+            ) from exc
+        finally:
+            for reader in readers:
+                reader.join(timeout=2)
+        if overflow:
+            raise CobolProtocolError(
+                f"{spec.name}: saída excedeu o limite de captura ({overflow[0]})"
+            )
+        return proc.returncode, captured.get("stdout", b""), captured.get("stderr", b"")
 
     def _parse_output(self, program: str, stdout: bytes, detail_layout: Layout | None) -> CobolResult:
         lines = [ln.rstrip(b"\r") for ln in stdout.split(b"\n") if ln.strip()]
@@ -250,6 +308,10 @@ class CobolRunner:
         status = str(header["status"])
         if status not in KNOWN_STATUS:
             raise CobolProtocolError(f"{program}: status desconhecido {status!r} no cabeçalho")
+        if header["total"] < header["count"]:
+            raise CobolProtocolError(
+                f"{program}: total ({header['total']}) menor que count ({header['count']}) no cabeçalho"
+            )
         if status == "00":
             if len(details) != header["count"]:
                 raise CobolProtocolError(

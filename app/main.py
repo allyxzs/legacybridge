@@ -44,6 +44,7 @@ logger = logging.getLogger("legacybridge")
 
 _REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{8,64}")
 _QUIET_PATHS = {"/health", "/ready", "/metrics"}
+_KNOWN_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 
 DESCRIPTION = """
 **LegacyBridge** expõe rotinas **COBOL (GnuCOBOL)** como uma **API REST** moderna, sem reescrever o legado.
@@ -57,8 +58,7 @@ DESCRIPTION = """
 * **Bearer JWT** — obtenha em `POST /auth/token` (botão **Authorize** abaixo).
 * **X-API-Key** — para integrações servidor-a-servidor.
 
-Cada endpoint exige um **escopo** (ex.: `customers:read`). Em desenvolvimento existe o cliente
-`demo-client` / `demo-secret` (chave de API `demo-api-key`).
+Cada endpoint exige um **escopo** (ex.: `customers:read`).
 
 ### Erros
 Todo erro segue o formato `{"error": {"code", "message", "request_id", "details"}}`.
@@ -67,7 +67,10 @@ Guarde o `request_id`: ele também aparece nos logs e em `/api/v1/monitoring/ope
 
 TAGS = [
     {"name": "Autenticação", "description": "Emissão de tokens JWT."},
-    {"name": "Clientes (CUSTINQ · CUSTLIST · CUSTADD)", "description": "Registros de 101 bytes do arquivo legado."},
+    {
+        "name": "Clientes (CUSTINQ · CUSTLIST · CUSTADD · CUSTDOC)",
+        "description": "Registros de 101 bytes do arquivo legado.",
+    },
     {"name": "Financiamento (LOANCALC)", "description": "Cálculo financeiro executado em COBOL."},
     {"name": "Conversão de registros", "description": "Decodifica/codifica registros usando qualquer copybook."},
     {"name": "Monitoramento", "description": "Operações recentes e estatísticas por programa."},
@@ -167,8 +170,11 @@ def _register_middleware(app: FastAPI, settings: Settings, telemetry: Telemetry)
             duration = time.perf_counter() - started
             route = request.scope.get("route")
             path_template = getattr(route, "path", None) or "unmatched"
-            telemetry.http_requests.inc(method=request.method, path=path_template, status=str(status_code))
-            telemetry.http_duration.observe(duration, method=request.method, path=path_template)
+            # Método inventado pelo cliente não pode criar série nova na
+            # métrica a cada requisição (cardinalidade sem limite).
+            method = request.method if request.method in _KNOWN_METHODS else "OTHER"
+            telemetry.http_requests.inc(method=method, path=path_template, status=str(status_code))
+            telemetry.http_duration.observe(duration, method=method, path=path_template)
             principal = getattr(request.state, "principal", None)
             level = logging.DEBUG if request.url.path in _QUIET_PATHS and status_code < 400 else logging.INFO
             logger.log(
@@ -203,10 +209,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         logger.info("legacybridge finalizado")
 
+    description = DESCRIPTION
+    if not settings.is_production:
+        description += (
+            "\nEm desenvolvimento existe o cliente `demo-client` / `demo-secret` "
+            "(chave de API `demo-api-key`).\n"
+        )
     app = FastAPI(
         title="LegacyBridge",
         summary="Integração entre COBOL e APIs REST",
-        description=DESCRIPTION,
+        description=description,
         version=__version__,
         openapi_tags=TAGS,
         contact={"name": "LegacyBridge"},

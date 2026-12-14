@@ -58,6 +58,10 @@ def _safe_equals(a: str, b: str) -> bool:
 class LoginThrottle:
     """Limita tentativas de login malsucedidas (janela deslizante em memória)."""
 
+    #: Teto de chaves rastreadas: sem ele, falhas com client_id/ip
+    #: inventados fariam o dicionário crescer sem limite (DoS de memória).
+    MAX_KEYS = 4096
+
     def __init__(self, max_failures: int = 5, window_seconds: float = 60.0) -> None:
         self.max_failures = max_failures
         self.window = window_seconds
@@ -77,7 +81,17 @@ class LoginThrottle:
     def record_failure(self, key: str) -> None:
         with self._lock:
             now = time.monotonic()
+            if key not in self._failures and len(self._failures) >= self.MAX_KEYS:
+                self._evict(now)
             self._prune(key, now).append(now)
+
+    def _evict(self, now: float) -> None:
+        """Descarta chaves expiradas; se ainda cheio, as mais antigas."""
+        expired = [k for k, q in self._failures.items() if not q or now - q[-1] > self.window]
+        for k in expired:
+            del self._failures[k]
+        while len(self._failures) >= self.MAX_KEYS:
+            self._failures.pop(next(iter(self._failures)))
 
     def reset(self, key: str) -> None:
         with self._lock:
@@ -143,7 +157,15 @@ class AuthService:
         scopes = claims.get("scopes", [])
         if not isinstance(scopes, list):
             raise _unauthorized("Token inválido.")
-        return Principal(client_id=str(claims["sub"]), scopes=frozenset(map(str, scopes)), method="jwt")
+        # O token só vale enquanto o cliente existir na configuração, e os
+        # escopos efetivos são a interseção com os atuais do cliente:
+        # remover um cliente ou reduzir seus escopos revoga o acesso na
+        # hora, sem esperar o token expirar.
+        client = next((c for c in self.settings.clients if c.client_id == claims["sub"]), None)
+        if client is None:
+            raise _unauthorized("Token inválido.")
+        effective = frozenset(map(str, scopes)) & frozenset(client.scopes)
+        return Principal(client_id=client.client_id, scopes=effective, method="jwt")
 
     def principal_from_api_key(self, api_key: str) -> Principal | None:
         found: ClientCredential | None = None

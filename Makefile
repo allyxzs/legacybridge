@@ -2,7 +2,7 @@ COBC       ?= cobc
 COBOL_SRC  := $(wildcard cobol/src/*.cob)
 COBOL_BINS := $(patsubst cobol/src/%.cob,cobol/bin/%,$(COBOL_SRC))
 
-.PHONY: cobol run test test-real seed up monitoring down logs clean
+.PHONY: cobol run test test-real verify seed up monitoring down logs clean
 
 cobol: $(COBOL_BINS)  ## compila as rotinas COBOL (requer GnuCOBOL)
 
@@ -18,6 +18,10 @@ test:  ## testes com o COBOL de referência (sem GnuCOBOL)
 
 test-real: cobol  ## os mesmos testes contra os binários GnuCOBOL reais
 	LB_TEST_REAL_COBOL=1 pytest
+
+verify:  ## lint + testes (o mesmo portão da CI)
+	ruff check app tests scripts
+	pytest
 
 seed:  ## regenera cobol/data/customers.dat
 	python scripts/seed_data.py

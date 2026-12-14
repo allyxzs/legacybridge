@@ -9,7 +9,7 @@ from app.schemas import Customer, CustomerCreate, CustomerPage, CustomerStatus, 
 from app.security import Principal, authenticate
 from app.services.customers import CustomerService
 
-router = APIRouter(prefix="/api/v1/customers", tags=["Clientes (CUSTINQ · CUSTLIST · CUSTADD)"])
+router = APIRouter(prefix="/api/v1/customers", tags=["Clientes (CUSTINQ · CUSTLIST · CUSTADD · CUSTDOC)"])
 
 
 @router.get(
@@ -27,6 +27,28 @@ def list_customers(
 ) -> CustomerPage:
     """Executa a rotina **CUSTLIST** e converte cada registro de 101 bytes em JSON."""
     return service.list(offset, limit, CustomerStatus(status) if status else None)
+
+
+@router.get(
+    "/by-document/{document}",
+    response_model=Customer,
+    summary="Consultar cliente por documento (CPF/CNPJ)",
+    responses={
+        **AUTH_ERRORS,
+        **LEGACY_ERRORS,
+        404: {"model": ErrorResponse, "description": "Cliente não encontrado (status COBOL 04)."},
+    },
+)
+def get_customer_by_document(
+    document: str = Path(
+        ..., pattern=r"^(\d{11}|\d{14})$", description="CPF (11 dígitos) ou CNPJ (14 dígitos)."
+    ),
+    _: Principal = Security(authenticate, scopes=["customers:read"]),
+    service: CustomerService = Depends(get_customer_service),
+) -> Customer:
+    """Executa a rotina **CUSTDOC**: consulta pela chave natural que os
+    sistemas chamadores conhecem, sem precisar do ID interno."""
+    return service.get_by_document(document)
 
 
 @router.get(

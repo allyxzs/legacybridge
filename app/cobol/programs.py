@@ -26,5 +26,6 @@ PROGRAMS: dict[str, ProgramSpec] = {
     "custinq": ProgramSpec("custinq", "REQ-CUSTINQ.cpy", "REQ-", "CUSTREC.cpy", "CUST-"),
     "custlist": ProgramSpec("custlist", "REQ-CUSTLIST.cpy", "REQ-", "CUSTREC.cpy", "CUST-"),
     "custadd": ProgramSpec("custadd", "REQ-CUSTADD.cpy", "REQ-", "CUSTREC.cpy", "CUST-", writes=True),
+    "custdoc": ProgramSpec("custdoc", "REQ-CUSTDOC.cpy", "REQ-", "CUSTREC.cpy", "CUST-"),
     "loancalc": ProgramSpec("loancalc", "REQ-LOANCALC.cpy", "REQ-", "RES-LOANCALC.cpy", "RES-"),
 }

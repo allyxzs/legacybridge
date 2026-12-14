@@ -8,7 +8,7 @@ import time
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 DEFAULT_BUCKETS: tuple[float, ...] = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
@@ -19,7 +19,7 @@ def _escape(value: str) -> str:
 
 
 def _labels(names: tuple[str, ...], values: tuple[str, ...], extra: str = "") -> str:
-    pairs = [f'{n}="{_escape(v)}"' for n, v in zip(names, values)]
+    pairs = [f'{n}="{_escape(v)}"' for n, v in zip(names, values, strict=True)]
     if extra:
         pairs.append(extra)
     return "{" + ",".join(pairs) + "}" if pairs else ""
@@ -121,8 +121,8 @@ class Histogram(_Metric):
             items = sorted((k, (list(c), s, n)) for k, (c, s, n) in self._data.items())
         lines: list[str] = []
         for key, (counts, total, n) in items:
-            for bound, cnt in zip(self.buckets, counts):
-                le = 'le="%s"' % _fmt(bound)
+            for bound, cnt in zip(self.buckets, counts, strict=True):
+                le = f'le="{_fmt(bound)}"'
                 lines.append(f"{self.name}_bucket{_labels(self.labelnames, key, le)} {cnt}")
             inf = 'le="+Inf"'
             lines.append(f"{self.name}_bucket{_labels(self.labelnames, key, inf)} {n}")
@@ -165,6 +165,7 @@ OUTCOME_BUSINESS_ERROR = "business_error"
 OUTCOME_FAILED = "failed"
 OUTCOME_TIMEOUT = "timeout"
 OUTCOME_UNAVAILABLE = "unavailable"
+OUTCOME_BUSY = "busy"
 
 
 @dataclass(frozen=True)
@@ -269,7 +270,7 @@ class Telemetry:
         self.cobol_duration.observe(duration_s, program=program)
         self.operations.add(
             Operation(
-                timestamp=datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+                timestamp=datetime.now(UTC).isoformat(timespec="milliseconds"),
                 request_id=request_id,
                 program=program,
                 outcome=outcome,
